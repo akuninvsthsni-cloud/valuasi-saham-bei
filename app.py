@@ -133,7 +133,7 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
     )
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(
             tools=[{"google_search": {}}],
@@ -176,7 +176,7 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
         "suggested_pbv": hist_pbv if hist_pbv > 0 else 1.5,
         "bandarmology_summary": parsed.get("bandarmology_summary") or "-",
         "period_note": parsed.get("period_note") or "Terbaru via Google Search",
-        "source_summary": parsed.get("source_summary") or "Google Search Grounding (Gemini)",
+        "source_summary": parsed.get("source_summary") or "Google Search Grounding (Gemini 3.5 Flash-Lite)",
     }
 
 
