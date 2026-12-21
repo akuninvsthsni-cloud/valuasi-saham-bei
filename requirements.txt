@@ -1,6 +1,7 @@
 streamlit
 yfinance
 pandas
+numpy
 openpyxl
 google-genai
 pydantic
