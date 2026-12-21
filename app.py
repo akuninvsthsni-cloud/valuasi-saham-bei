@@ -18,7 +18,7 @@ class FinancialMetricsSchema(BaseModel):
     sector: str = Field(description="Sektor industri perusahaan")
     price: float = Field(description="Harga saham terbaru dalam IDR (angka saja)")
     shares: float = Field(description="Total jumlah saham beredar dalam lembar (angka penuh)")
-    revenue: float = Field(description="Pendapatan usaha / revenue terbaru dalam IDR penuh")
+    revenue: float = Field(description="Pendapatan usaha / revenue terbaru TTM atau disetahunkan dalam IDR penuh")
     gross_profit: float = Field(description="Laba kotor terbaru dalam IDR penuh")
     operating_income: float = Field(description="Laba usaha / EBIT terbaru dalam IDR penuh")
     net_income: float = Field(description="Laba bersih yang dapat diatribusikan ke pemilik entitas induk dalam IDR penuh")
@@ -34,7 +34,7 @@ class FinancialMetricsSchema(BaseModel):
     hist_avg_per: float = Field(description="Perkiraan rata-rata PER historis 3-5 tahun (default 15.0)")
     hist_avg_pbv: float = Field(description="Perkiraan rata-rata PBV historis 3-5 tahun (default 1.5)")
     bandarmology_summary: str = Field(description="Ringkasan aktivitas broker summary, net foreign buy/sell, atau akumulasi/distribusi terbaru jika ditemukan di berita/situs pasar")
-    period_note: str = Field(description="Periode laporan keuangan, misal: FY 2025 atau Q3 2026")
+    period_note: str = Field(description="Periode laporan keuangan, misal: Q3 2026 TTM atau FY 2025")
     source_summary: str = Field(description="Ringkasan sumber data dari Google Search")
 
 
@@ -49,6 +49,38 @@ def get_latest_val(df: pd.DataFrame, keys: list[str]) -> float:
     return 0.0
 
 
+def get_ttm_val(q_df: pd.DataFrame, annual_df: pd.DataFrame, keys: list[str]) -> tuple[float, str]:
+    """Menjumlahkan 4 kuartal terakhir (TTM) jika tersedia; jika kurang dari 4 kuartal, gunakan data tahunan."""
+    if q_df is not None and not q_df.empty:
+        for key in keys:
+            if key in q_df.index:
+                series = q_df.loc[key].dropna()
+                if len(series) >= 4:
+                    latest_date = str(series.index[0])[:10]
+                    return float(series.iloc[:4].sum()), f"TTM 4 Kuartal (s/d {latest_date})"
+                elif len(series) > 0:
+                    latest_date = str(series.index[0])[:10]
+                    ann_val = get_latest_val(annual_df, keys)
+                    if ann_val != 0.0:
+                        return ann_val, f"Tahunan (Kuartalan terakhir {latest_date})"
+                    annualized = float(series.iloc[0]) * 4
+                    return annualized, f"Annualized Kuartal ({latest_date})"
+    ann_val = get_latest_val(annual_df, keys)
+    return ann_val, "Laporan Tahunan Terbaru"
+
+
+def get_latest_bs_val(q_df: pd.DataFrame, annual_df: pd.DataFrame, keys: list[str]) -> tuple[float, str]:
+    """Mengambil posisi neraca (Balance Sheet) kuartal paling akhir yang tersedia."""
+    if q_df is not None and not q_df.empty:
+        for key in keys:
+            if key in q_df.index:
+                series = q_df.loc[key].dropna()
+                if not series.empty:
+                    latest_date = str(series.index[0])[:10]
+                    return float(series.iloc[0]), latest_date
+    return get_latest_val(annual_df, keys), "Tahunan"
+
+
 @st.cache_data(ttl=900)
 def fetch_price_history(ticker_raw: str, period: str = "1y") -> pd.DataFrame:
     clean = ticker_raw.strip().upper()
@@ -61,7 +93,7 @@ def fetch_price_history(ticker_raw: str, period: str = "1y") -> pd.DataFrame:
 
 
 @st.cache_data(ttl=900)
-def fetch_via_yfinance(ticker_raw: str) -> dict:
+def fetch_via_yfinance_ttm(ticker_raw: str) -> dict:
     clean = ticker_raw.strip().upper()
     yf_ticker = f"{clean}.JK" if (not clean.endswith(".JK") and len(clean) == 4) else clean
 
@@ -75,9 +107,27 @@ def fetch_via_yfinance(ticker_raw: str) -> dict:
     if price == 0 and not info.get("shortName"):
         raise ValueError(f"Kode saham '{yf_ticker}' tidak ditemukan di server Yahoo Finance.")
 
-    inc = stock.income_stmt
-    bal = stock.balance_sheet
-    cf = stock.cashflow
+    # Tarik Laporan Kuartalan & Tahunan
+    q_inc = stock.quarterly_income_stmt
+    a_inc = stock.income_stmt
+    q_bal = stock.quarterly_balance_sheet
+    a_bal = stock.balance_sheet
+    q_cf = stock.quarterly_cashflow
+    a_cf = stock.cashflow
+
+    revenue, period_desc = get_ttm_val(q_inc, a_inc, ["Total Revenue", "Operating Revenue"])
+    gross_profit, _ = get_ttm_val(q_inc, a_inc, ["Gross Profit"])
+    operating_income, _ = get_ttm_val(q_inc, a_inc, ["Operating Income", "EBIT"])
+    net_income, _ = get_ttm_val(q_inc, a_inc, ["Net Income", "Net Income Common Stockholders"])
+
+    total_assets, bs_date = get_latest_bs_val(q_bal, a_bal, ["Total Assets"])
+    current_assets, _ = get_latest_bs_val(q_bal, a_bal, ["Current Assets"])
+    current_liabilities, _ = get_latest_bs_val(q_bal, a_bal, ["Current Liabilities"])
+    total_debt, _ = get_latest_bs_val(q_bal, a_bal, ["Total Debt", "Total Liabilities Net Minority Interest"])
+    total_equity, _ = get_latest_bs_val(q_bal, a_bal, ["Stockholders Equity", "Total Equity Gross Minority Interest"])
+
+    ocf, _ = get_ttm_val(q_cf, a_cf, ["Operating Cash Flow", "Total Cash From Operating Activities"])
+    fcf, _ = get_ttm_val(q_cf, a_cf, ["Free Cash Flow"])
 
     trailing_pe = float(info.get("trailingPE") or 0.0)
     forward_pe = float(info.get("forwardPE") or 0.0)
@@ -94,24 +144,24 @@ def fetch_via_yfinance(ticker_raw: str) -> dict:
         "price": float(price),
         "shares": float(shares),
         "market_cap": float(market_cap),
-        "revenue": get_latest_val(inc, ["Total Revenue", "Operating Revenue"]),
-        "gross_profit": get_latest_val(inc, ["Gross Profit"]),
-        "operating_income": get_latest_val(inc, ["Operating Income", "EBIT"]),
-        "net_income": get_latest_val(inc, ["Net Income", "Net Income Common Stockholders"]),
-        "total_assets": get_latest_val(bal, ["Total Assets"]),
-        "current_assets": get_latest_val(bal, ["Current Assets"]),
-        "current_liabilities": get_latest_val(bal, ["Current Liabilities"]),
-        "total_debt": get_latest_val(bal, ["Total Debt", "Total Liabilities Net Minority Interest"]),
-        "total_equity": get_latest_val(bal, ["Stockholders Equity", "Total Equity Gross Minority Interest"]),
-        "ocf": get_latest_val(cf, ["Operating Cash Flow", "Total Cash From Operating Activities"]),
-        "fcf": get_latest_val(cf, ["Free Cash Flow"]),
+        "revenue": revenue,
+        "gross_profit": gross_profit,
+        "operating_income": operating_income,
+        "net_income": net_income,
+        "total_assets": total_assets,
+        "current_assets": current_assets,
+        "current_liabilities": current_liabilities,
+        "total_debt": total_debt,
+        "total_equity": total_equity,
+        "ocf": ocf,
+        "fcf": fcf,
         "reported_per": trailing_pe,
         "reported_pbv": price_to_book,
         "suggested_per": suggested_per,
         "suggested_pbv": suggested_pbv,
-        "bandarmology_summary": "Gunakan mode Google Search + AI untuk ringkasan berita Foreign Flow / Broker Summary, atau cek indikator Money Flow & Akumulasi/Distribusi di tab Teknikal & Aliran Dana.",
-        "period_note": "Laporan Tahunan Terbaru (Yahoo Finance)",
-        "source_summary": "Yahoo Finance (yfinance)",
+        "bandarmology_summary": "Cek indikator Money Flow (CMF/MFI) & Akumulasi/Distribusi (OBV/VWAP) di bawah. Jika Anda baru melihat berita net foreign buy/sell di RTI/Stockbit, gunakan fitur Koreksi Manual di atas bila perlu.",
+        "period_note": f"{period_desc} | Neraca per {bs_date}",
+        "source_summary": "Yahoo Finance Kuartalan (TTM) & Neraca Terbaru",
     }
 
 
@@ -125,11 +175,10 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
 
     prompt = (
         f"Cari data harga saham terbaru, rasio PER & PBV terkini, rata-rata PER & PBV historis 3-5 tahun, "
-        f"ringkasan aliran dana asing (net foreign buy/sell) atau akumulasi/distribusi terbaru, serta laporan keuangan terkini "
+        f"ringkasan aliran dana asing (net foreign buy/sell) atau akumulasi/distribusi terbaru, serta laporan keuangan kuartalan terbaru (TTM 2026) "
         f"untuk emiten BEI kode: {clean_code}. "
-        f"Gunakan Google Search dari sumber terpercaya seperti idx.co.id, IDN Financials, Stockbit, Yahoo Finance, Kontan, atau CNBC Indonesia. "
-        f"Pastikan semua angka keuangan (revenue, net_income, total_assets, total_equity, dll.) dikonversi ke dalam satuan RUPIAH PENUH. "
-        f"Jika suatu angka tidak ditemukan, isi dengan 0."
+        f"Gunakan Google Search dari sumber terpercaya seperti idx.co.id, IDN Financials, Stockbit, Kontan, atau CNBC Indonesia. "
+        f"Pastikan semua angka keuangan dikonversi ke dalam satuan RUPIAH PENUH. Isi 0 jika tidak tersedia."
     )
 
     response = client.models.generate_content(
@@ -176,7 +225,7 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
         "suggested_pbv": hist_pbv if hist_pbv > 0 else 1.5,
         "bandarmology_summary": parsed.get("bandarmology_summary") or "-",
         "period_note": parsed.get("period_note") or "Terbaru via Google Search",
-        "source_summary": parsed.get("source_summary") or "Google Search Grounding (Gemini 3.5 Flash-Lite)",
+        "source_summary": parsed.get("source_summary") or "Google Search Grounding (Gemini)",
     }
 
 
@@ -294,6 +343,9 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
 
 def analyze_stock(d: dict, target_per: float, target_pbv: float, mos: float) -> dict:
     price, shares = d["price"], d["shares"]
+    market_cap = (price * shares) if shares > 0 else d.get("market_cap", 0.0)
+    d["market_cap"] = market_cap
+
     eps = (d["net_income"] / shares) if shares > 0 else 0.0
     bvps = (d["total_equity"] / shares) if shares > 0 else 0.0
 
@@ -302,7 +354,7 @@ def analyze_stock(d: dict, target_per: float, target_pbv: float, mos: float) -> 
 
     per = calc_per if calc_per > 0 else d.get("reported_per", 0.0)
     pbv = calc_pbv if calc_pbv > 0 else d.get("reported_pbv", 0.0)
-    psr = (d["market_cap"] / d["revenue"]) if d["revenue"] > 0 else 0.0
+    psr = (market_cap / d["revenue"]) if d["revenue"] > 0 else 0.0
 
     gpm = (d["gross_profit"] / d["revenue"]) if d["revenue"] > 0 else 0.0
     npm = (d["net_income"] / d["revenue"]) if d["revenue"] > 0 else 0.0
@@ -376,24 +428,23 @@ def build_excel_bytes(d: dict, r: dict, tech: dict, mos: float) -> bytes:
 
 
 # --- ANTARMUKA WEB ---
-st.title("📈 Terminal Analisis Saham BEI (Fundamental, Aliran Dana & Manajemen Risiko)")
-st.caption("Analisis valuasi intrinsik, indikator aliran dana / bandarmologi, likuiditas, volatilitas, dan kalkulator position sizing BEI.")
+st.title("📈 Terminal Analisis Saham BEI (TTM Kuartalan, Aliran Dana & Manajemen Risiko)")
+st.caption("Otomatis menghitung 4 kuartal terakhir (TTM), dilengkapi editor koreksi angka cepat, indikator aliran dana, volatilitas, dan position sizing.")
 
 with st.sidebar:
     st.header("🔌 Sumber Data")
     data_source = st.radio(
         "Pilih Mesin Penarik Data:",
-        ["Yahoo Finance (Gratis Tanpa Key)", "Google Search + AI (Gemini Grounding)"],
+        ["Yahoo Finance Kuartalan TTM (Gratis)", "Google Search + AI (Butuh Tier 1)"],
     )
 
     gemini_key = ""
-    if data_source == "Google Search + AI (Gemini Grounding)":
+    if data_source == "Google Search + AI (Butuh Tier 1)":
         default_key = os.environ.get("GEMINI_API_KEY", "")
         gemini_key = st.text_input(
             "Masukkan Gemini API Key:",
             value=default_key,
             type="password",
-            help="Dapatkan API Key gratis di aistudio.google.com",
         )
 
     st.divider()
@@ -419,10 +470,10 @@ with col2:
 if ticker:
     try:
         with st.spinner(f"Memproses analisis menyeluruh untuk {ticker}..."):
-            if data_source == "Google Search + AI (Gemini Grounding)":
+            if data_source == "Google Search + AI (Butuh Tier 1)":
                 data = fetch_via_google_search(ticker, gemini_key)
             else:
-                data = fetch_via_yfinance(ticker)
+                data = fetch_via_yfinance_ttm(ticker)
 
             hist_df = fetch_price_history(ticker, period="1y")
             tech = compute_technical_and_flow(hist_df)
@@ -430,17 +481,41 @@ if ticker:
             if data["price"] == 0 and tech:
                 data["price"] = tech["last_close"]
 
-            active_target_per = data["suggested_per"] if use_auto_target else manual_per
-            active_target_pbv = data["suggested_pbv"] if use_auto_target else manual_pbv
-            res = analyze_stock(data, active_target_per, active_target_pbv, mos)
+        # FITUR KOREKSI CEPAT (Jika user ingin memasukkan angka rilis kuartalan terbaru dari Stockbit/RTI/IDX)
+        with st.expander("✏️ Koreksi / Update Angka Keuangan Terbaru (Opsional - Jika Ada Rilis Kuartal Baru di Stockbit/RTI/IDX)"):
+            st.caption("Ubah angka di bawah ini dalam satuan **Miliar Rupiah** (kecuali Harga dalam Rupiah penuh) untuk menghitung ulang seluruh rasio & harga wajar secara instan:")
+            ec1, ec2, ec3, ec4 = st.columns(4)
+            edit_price = ec1.number_input("Harga Saham (Rp)", value=float(data["price"]), step=5.0, key=f"p_{ticker}")
+            edit_rev_b = ec2.number_input("Pendapatan TTM (Miliar Rp)", value=round(data["revenue"] / 1e9, 2), step=10.0, key=f"rev_{ticker}")
+            edit_ni_b = ec3.number_input("Laba Bersih TTM (Miliar Rp)", value=round(data["net_income"] / 1e9, 2), step=10.0, key=f"ni_{ticker}")
+            edit_eq_b = ec4.number_input("Total Ekuitas (Miliar Rp)", value=round(data["total_equity"] / 1e9, 2), step=10.0, key=f"eq_{ticker}")
+
+            ec5, ec6, ec7, ec8 = st.columns(4)
+            edit_assets_b = ec5.number_input("Total Aset (Miliar Rp)", value=round(data["total_assets"] / 1e9, 2), step=10.0, key=f"as_{ticker}")
+            edit_debt_b = ec6.number_input("Total Utang (Miliar Rp)", value=round(data["total_debt"] / 1e9, 2), step=10.0, key=f"db_{ticker}")
+            edit_ocf_b = ec7.number_input("Arus Kas Operasi (Miliar Rp)", value=round(data["ocf"] / 1e9, 2), step=10.0, key=f"ocf_{ticker}")
+            edit_shares_m = ec8.number_input("Jumlah Saham (Juta Lembar)", value=round(data["shares"] / 1e6, 2), step=10.0, key=f"sh_{ticker}")
+
+            data["price"] = edit_price
+            data["revenue"] = edit_rev_b * 1e9
+            data["net_income"] = edit_ni_b * 1e9
+            data["total_equity"] = edit_eq_b * 1e9
+            data["total_assets"] = edit_assets_b * 1e9
+            data["total_debt"] = edit_debt_b * 1e9
+            data["ocf"] = edit_ocf_b * 1e9
+            data["shares"] = edit_shares_m * 1e6
+
+        active_target_per = data["suggested_per"] if use_auto_target else manual_per
+        active_target_pbv = data["suggested_pbv"] if use_auto_target else manual_pbv
+        res = analyze_stock(data, active_target_per, active_target_pbv, mos)
 
         st.subheader(f"{data['name']} ({data['ticker']})")
         st.write(f"**Sektor:** {data['sector']} | **Periode:** {data['period_note']} | **Sumber:** {data['source_summary']}")
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Harga Saham Terkini", f"Rp {data['price']:,.0f}")
-        m2.metric("PER Saat Ini", f"{res['per']:.2f}x" if res["per"] > 0 else "Negatif", f"Acuan: {active_target_per:.1f}x")
-        m3.metric("PBV Saat Ini", f"{res['pbv']:.2f}x" if res["pbv"] > 0 else "-", f"Acuan: {active_target_pbv:.2f}x")
+        m2.metric("PER (TTM)", f"{res['per']:.2f}x" if res["per"] > 0 else "Negatif", f"Acuan: {active_target_per:.1f}x")
+        m3.metric("PBV Terkini", f"{res['pbv']:.2f}x" if res["pbv"] > 0 else "-", f"Acuan: {active_target_pbv:.2f}x")
         m4.metric("Rata-Rata Harga Wajar", f"Rp {res['fair_value']:,.0f}", f"{res['upside']*100:+.1f}% potensi")
 
         if tech:
@@ -486,7 +561,7 @@ if ticker:
             with c_val2:
                 st.markdown("#### Rasio Kinerja & Profitabilitas")
                 st.dataframe(pd.DataFrame([
-                    {"Rasio": "EPS / BVPS", "Nilai": f"Rp {res['eps']:,.2f} / Rp {res['bvps']:,.2f}"},
+                    {"Rasio": "EPS (TTM) / BVPS", "Nilai": f"Rp {res['eps']:,.2f} / Rp {res['bvps']:,.2f}"},
                     {"Rasio": "Gross / Net Margin", "Nilai": f"{res['gpm']*100:.2f}% / {res['npm']*100:.2f}%"},
                     {"Rasio": "ROE / ROA", "Nilai": f"{res['roe']*100:.2f}% / {res['roa']*100:.2f}%"},
                     {"Rasio": "Price to Sales (PSR)", "Nilai": f"{res['psr']:.2f}x"},
@@ -496,7 +571,7 @@ if ticker:
             if tech:
                 flow_info_text = (
                     f"**Deteksi Aliran Dana (Volume & Price Action):** {tech['flow_phase']}  \n"
-                    f"**Catatan Foreign Flow / Berita Pasar:** {data['bandarmology_summary']}"
+                    f"**Catatan Pasar:** {data['bandarmology_summary']}"
                 )
                 st.info(flow_info_text)
 
@@ -538,7 +613,7 @@ if ticker:
                 st.markdown("#### Panduan Praktis Likuiditas & Volatilitas")
                 guidance_text = (
                     f"- **Batas Aman Posisi Terhadap Likuiditas:** Untuk menghindari kesulitan jual (*slippage*), idealnya nilai pembelian Anda tidak melebihi **1% - 2% dari rata-rata transaksi harian**, yaitu maksimal sekitar **Rp {tech['avg_txn_20d']*0.015:,.0f}** per transaksi.\n"
-                    f"- **Fluktuasi Harian Normal:** Dengan ATR 14 hari sebesar **Rp {tech['atr14']:,.0f}** ({tech['atr_pct']:.2f}%), pergerakan naik-turun harian di kisaran tersebut tergolong fluktuasi normal (bukan sinyal *breakout* atau *breakdown* palsu)."
+                    f"- **Fluktuasi Harian Normal:** Dengan ATR 14 hari sebesar **Rp {tech['atr14']:,.0f}** ({tech['atr_pct']:.2f}%), pergerakan naik-turun harian di kisaran tersebut tergolong fluktuasi normal."
                 )
                 st.write(guidance_text)
 
@@ -593,15 +668,15 @@ if ticker:
 
         with t5:
             fin_rows = [
-                {"Pos Keuangan": "Pendapatan Usaha", "Nilai (IDR)": f"Rp {data['revenue']:,.0f}"},
-                {"Pos Keuangan": "Laba Kotor", "Nilai (IDR)": f"Rp {data['gross_profit']:,.0f}"},
-                {"Pos Keuangan": "Laba Usaha", "Nilai (IDR)": f"Rp {data['operating_income']:,.0f}"},
-                {"Pos Keuangan": "Laba Bersih", "Nilai (IDR)": f"Rp {data['net_income']:,.0f}"},
+                {"Pos Keuangan": "Pendapatan Usaha (TTM)", "Nilai (IDR)": f"Rp {data['revenue']:,.0f}"},
+                {"Pos Keuangan": "Laba Kotor (TTM)", "Nilai (IDR)": f"Rp {data['gross_profit']:,.0f}"},
+                {"Pos Keuangan": "Laba Usaha (TTM)", "Nilai (IDR)": f"Rp {data['operating_income']:,.0f}"},
+                {"Pos Keuangan": "Laba Bersih (TTM)", "Nilai (IDR)": f"Rp {data['net_income']:,.0f}"},
                 {"Pos Keuangan": "Total Aset", "Nilai (IDR)": f"Rp {data['total_assets']:,.0f}"},
                 {"Pos Keuangan": "Total Utang", "Nilai (IDR)": f"Rp {data['total_debt']:,.0f}"},
                 {"Pos Keuangan": "Total Ekuitas", "Nilai (IDR)": f"Rp {data['total_equity']:,.0f}"},
-                {"Pos Keuangan": "Arus Kas Operasi", "Nilai (IDR)": f"Rp {data['ocf']:,.0f}"},
-                {"Pos Keuangan": "Free Cash Flow", "Nilai (IDR)": f"Rp {data['fcf']:,.0f}"},
+                {"Pos Keuangan": "Arus Kas Operasi (TTM)", "Nilai (IDR)": f"Rp {data['ocf']:,.0f}"},
+                {"Pos Keuangan": "Free Cash Flow (TTM)", "Nilai (IDR)": f"Rp {data['fcf']:,.0f}"},
             ]
             st.dataframe(pd.DataFrame(fin_rows), use_container_width=True, hide_index=True)
 
