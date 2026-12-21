@@ -123,12 +123,14 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
     clean_code = ticker_raw.strip().upper().replace(".JK", "")
     client = genai.Client(api_key=api_key)
 
-    prompt = f"""
-    Cari data harga saham terbaru, rasio PER & PBV terkini, rata-rata PER & PBV historis 3-5 tahun, ringkasan aliran dana asing (net foreign buy/sell) atau akumulasi/distribusi terbaru, serta laporan keuangan terkini untuk emiten BEI kode: {clean_code}.
-    Gunakan Google Search dari sumber terpercaya seperti idx.co.id, IDN Financials, Stockbit, Yahoo Finance, Kontan, atau CNBC Indonesia.
-    Pastikan semua angka keuangan (revenue, net_income, total_assets, total_equity, dll.) dikonversi ke dalam satuan RUPIAH PENUH.
-    Jika suatu angka tidak ditemukan, isi dengan 0.
-    """
+    prompt = (
+        f"Cari data harga saham terbaru, rasio PER & PBV terkini, rata-rata PER & PBV historis 3-5 tahun, "
+        f"ringkasan aliran dana asing (net foreign buy/sell) atau akumulasi/distribusi terbaru, serta laporan keuangan terkini "
+        f"untuk emiten BEI kode: {clean_code}. "
+        f"Gunakan Google Search dari sumber terpercaya seperti idx.co.id, IDN Financials, Stockbit, Yahoo Finance, Kontan, atau CNBC Indonesia. "
+        f"Pastikan semua angka keuangan (revenue, net_income, total_assets, total_equity, dll.) dikonversi ke dalam satuan RUPIAH PENUH. "
+        f"Jika suatu angka tidak ditemukan, isi dengan 0."
+    )
 
     response = client.models.generate_content(
         model="gemini-2.5-flash",
@@ -179,7 +181,6 @@ def fetch_via_google_search(ticker_raw: str, api_key: str) -> dict:
 
 
 def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
-    """Menghitung indikator teknikal, aliran dana (MFI, CMF, OBV, VWAP), likuiditas, dan volatilitas."""
     if hist is None or hist.empty or len(hist) < 20:
         return {}
 
@@ -189,7 +190,6 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
     low = df["Low"]
     vol = df["Volume"]
 
-    # 1. Trend & Momentum (MA20, MA50, MA200, RSI 14, MACD)
     df["MA20"] = close.rolling(20).mean()
     df["MA50"] = close.rolling(50).mean()
     df["MA200"] = close.rolling(200).mean()
@@ -205,7 +205,6 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
     df["MACD"] = ema12 - ema26
     df["MACD_Signal"] = df["MACD"].ewm(span=9, adjust=False).mean()
 
-    # 2. Aliran Dana & Tape Reading / Bandarmology Proxy (OBV, MFI 14, CMF 20, VWAP 20, Volume Spike)
     obv = (np.sign(close.diff()).fillna(0) * vol).cumsum()
     df["OBV"] = obv
 
@@ -224,7 +223,6 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
     df["VWAP20"] = (tp * vol).rolling(20).sum() / vol.rolling(20).sum().replace(0, np.nan)
     df["Vol_MA20"] = vol.rolling(20).mean()
 
-    # 3. Likuiditas & Risiko Volatilitas (Nilai Transaksi Harian, ATR 14, Volatilitas Tahunan, Max Drawdown)
     df["Txn_Value"] = close * vol
     avg_txn_20d = float(df["Txn_Value"].tail(20).mean())
     latest_vol = float(vol.iloc[-1])
@@ -246,7 +244,6 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
     drawdown = (close - rolling_max) / rolling_max
     max_drawdown = float(drawdown.min() * 100)
 
-    # Interpretasi Fase Akumulasi / Distribusi (Wyckoff / Bandarmology Proxy)
     cmf_val = float(df["CMF20"].iloc[-1]) if not pd.isna(df["CMF20"].iloc[-1]) else 0.0
     mfi_val = float(df["MFI14"].iloc[-1]) if not pd.isna(df["MFI14"].iloc[-1]) else 50.0
     vwap_val = float(df["VWAP20"].iloc[-1]) if not pd.isna(df["VWAP20"].iloc[-1]) else last_close
@@ -263,7 +260,6 @@ def compute_technical_and_flow(hist: pd.DataFrame) -> dict:
     else:
         flow_phase = "NETRAL / KONSOLIDASI"
 
-    # Kategori Likuiditas Harian BEI
     if avg_txn_20d >= 50_000_000_000:
         liq_status = "SANGAT LIKUID (Big Cap / Institusi)"
     elif avg_txn_20d >= 5_000_000_000:
@@ -441,14 +437,12 @@ if ticker:
         st.subheader(f"{data['name']} ({data['ticker']})")
         st.write(f"**Sektor:** {data['sector']} | **Periode:** {data['period_note']} | **Sumber:** {data['source_summary']}")
 
-        # Baris 1: Metrik Utama Pasar & Valuasi
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Harga Saham Terkini", f"Rp {data['price']:,.0f}")
         m2.metric("PER Saat Ini", f"{res['per']:.2f}x" if res["per"] > 0 else "Negatif", f"Acuan: {active_target_per:.1f}x")
         m3.metric("PBV Saat Ini", f"{res['pbv']:.2f}x" if res["pbv"] > 0 else "-", f"Acuan: {active_target_pbv:.2f}x")
         m4.metric("Rata-Rata Harga Wajar", f"Rp {res['fair_value']:,.0f}", f"{res['upside']*100:+.1f}% potensi")
 
-        # Baris 2: Metrik Aliran Dana, Likuiditas & Volatilitas
         if tech:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Fase Aliran Dana", tech["flow_phase"].split("(")[0].strip(), f"CMF: {tech['cmf20']:+.2f} | MFI: {tech['mfi14']:.0f}")
@@ -473,7 +467,6 @@ if ticker:
             "📑 Laporan Keuangan",
         ])
 
-        # TAB 1: VALUASI FUNDAMENTAL
         with t1:
             st.dataframe(pd.DataFrame([
                 {"Metode": "Graham Number", "Harga Wajar": f"Rp {res['graham']:,.0f}", "Batas Beli MOS": f"Rp {res['graham']*(1-mos):,.0f}"},
@@ -499,11 +492,13 @@ if ticker:
                     {"Rasio": "Price to Sales (PSR)", "Nilai": f"{res['psr']:.2f}x"},
                 ]), use_container_width=True, hide_index=True)
 
-        # TAB 2: TEKNIKAL, ALIRAN DANA & BANDARMOLOGI
         with t2:
             if tech:
-                st.info(f"**Deteksi Aliran Dana (Volume & Price Action):** {tech['flow_phase']}  
-**Catatan Foreign Flow / Berita Pasar:** {data['bandarmology_summary']}")
+                flow_info_text = (
+                    f"**Deteksi Aliran Dana (Volume & Price Action):** {tech['flow_phase']}  \n"
+                    f"**Catatan Foreign Flow / Berita Pasar:** {data['bandarmology_summary']}"
+                )
+                st.info(flow_info_text)
 
                 col_tf1, col_tf2 = st.columns(2)
                 with col_tf1:
@@ -532,7 +527,6 @@ if ticker:
             else:
                 st.warning("Data historis harga tidak mencukupi untuk menghitung indikator teknikal.")
 
-        # TAB 3: LIKUIDITAS & RISIKO VOLATILITAS
         with t3:
             if tech:
                 st.markdown(f"### Status Likuiditas: **{tech['liq_status']}**")
@@ -542,18 +536,17 @@ if ticker:
                 l3.metric("Volatilitas Tahunan & Max Drawdown", f"{tech['ann_volatility']:.1f}% / thn", f"Max Drawdown: {tech['max_drawdown']:.1f}%", delta_color="inverse")
 
                 st.markdown("#### Panduan Praktis Likuiditas & Volatilitas")
-                st.write(
-                    f"- **Batas Aman Posisi Terhadap Likuiditas:** Untuk menghindari kesulitan jual (*slippage*), idealnya nilai pembelian Anda tidak melebihi **1% – 2% dari rata-rata transaksi harian**, yaitu maksimal sekitar **Rp {tech['avg_txn_20d']*0.015:,.0f}** per transaksi.
-"
+                guidance_text = (
+                    f"- **Batas Aman Posisi Terhadap Likuiditas:** Untuk menghindari kesulitan jual (*slippage*), idealnya nilai pembelian Anda tidak melebihi **1% - 2% dari rata-rata transaksi harian**, yaitu maksimal sekitar **Rp {tech['avg_txn_20d']*0.015:,.0f}** per transaksi.\n"
                     f"- **Fluktuasi Harian Normal:** Dengan ATR 14 hari sebesar **Rp {tech['atr14']:,.0f}** ({tech['atr_pct']:.2f}%), pergerakan naik-turun harian di kisaran tersebut tergolong fluktuasi normal (bukan sinyal *breakout* atau *breakdown* palsu)."
                 )
+                st.write(guidance_text)
 
                 st.markdown("#### Nilai Transaksi Harian (IDR) - 60 Hari Terakhir")
                 st.bar_chart(tech["df"]["Txn_Value"].tail(60))
             else:
                 st.warning("Data historis tidak tersedia untuk menghitung likuiditas dan volatilitas.")
 
-        # TAB 4: MANAJEMEN RISIKO & POSITION SIZING
         with t4:
             st.markdown("### 🛡️ Kalkulator Position Sizing & Stop Loss Otomatis (Satuan Lot BEI)")
             st.caption("1 Lot BEI = 100 lembar saham. Perhitungan menyesuaikan batas risiko portofolio Anda di menu samping.")
@@ -584,7 +577,6 @@ if ticker:
                 actual_risk_rp = rec_shares * risk_per_share
                 sl_distance_pct = (risk_per_share / entry_price) * 100
 
-                # Target Profit (Risk to Reward 1:2 dan 1:3)
                 tp1_price = entry_price + (2 * risk_per_share)
                 tp2_price = entry_price + (3 * risk_per_share)
 
@@ -595,11 +587,10 @@ if ticker:
                 ps4.metric("Target Profit (R:R 1:2 / 1:3)", f"Rp {tp1_price:,.0f} / Rp {tp2_price:,.0f}", f"Potensi +{(tp1_price-entry_price)/entry_price*100:.1f}%")
 
                 if portfolio_alloc_pct > 25:
-                    st.warning(f"⚠️ **Peringatan Konsentrasi:** Alokasi posisi ini memakan **{portfolio_alloc_pct:.1f}%** dari total modal Anda karena jarak Stop Loss terlalu rapat. Pertimbangkan memperlebar jarak Stop Loss atau membatasi alokasi maksimal 15%–20% per emiten.")
+                    st.warning(f"⚠️ **Peringatan Konsentrasi:** Alokasi posisi ini memakan **{portfolio_alloc_pct:.1f}%** dari total modal Anda karena jarak Stop Loss terlalu rapat. Pertimbangkan memperlebar jarak Stop Loss atau membatasi alokasi maksimal 15%-20% per emiten.")
             else:
                 st.error("Harga Stop Loss harus lebih rendah daripada Harga Beli (Entry) untuk menghitung ukuran posisi.")
 
-        # TAB 5: DATA LAPORAN KEUANGAN
         with t5:
             fin_rows = [
                 {"Pos Keuangan": "Pendapatan Usaha", "Nilai (IDR)": f"Rp {data['revenue']:,.0f}"},
